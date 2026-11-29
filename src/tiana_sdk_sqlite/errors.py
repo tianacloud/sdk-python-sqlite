@@ -50,6 +50,7 @@ KNOWN_SQL_ERRORS = frozenset(
         "ARGS_BOTH_POSITIONAL_AND_NAMED",
         "SQL_NO_STATEMENT",
         "SQL_MANY_STATEMENTS",
+        "SQL_PARSE_ERROR",
     }
 )
 

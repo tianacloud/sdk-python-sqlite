@@ -228,6 +228,32 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(caught.exception.outcome_unknown)
                 self.assertTrue(session.is_usable)
 
+        parse_err = result(baton="b1")
+        parse_err["results"][0] = {
+            "type": "error",
+            "error": {
+                "code": "SQL_PARSE_ERROR",
+                "message": 'SQL could not be parsed: near "FROM": syntax error at line: 1, column: 8',
+            },
+        }
+        follow_up = result(baton="b2", values=[{"type": "integer", "value": "1"}])
+        async with Peer([parse_err, follow_up, closed()]) as peer:
+            async with Session(peer.client) as session:
+                with self.assertRaises(Error) as caught:
+                    await session.execute("SELECT FROM")
+                self.assertEqual(caught.exception.code, "SQL_PARSE_ERROR")
+                self.assertEqual(
+                    caught.exception.message,
+                    'SQL could not be parsed: near "FROM": syntax error at line: 1, column: 8',
+                )
+                self.assertIn("SQL_PARSE_ERROR", str(caught.exception))
+                self.assertIn('near "FROM": syntax error', str(caught.exception))
+                self.assertFalse(caught.exception.outcome_unknown)
+                self.assertTrue(session.is_usable)
+                output = await session.query("SELECT 1")
+                self.assertEqual(output.rows, ((1,),))
+            self.assertEqual(len(peer.requests), 3)
+
         custom_err = result()
         custom_err["results"][0] = {
             "type": "error",
