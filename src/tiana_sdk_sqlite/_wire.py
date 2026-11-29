@@ -248,11 +248,14 @@ def decode_pipeline(data: bytearray, requests: list[dict], closing: bool):
         if reply.get("type") == "error":
             if set(reply) != {"type", "error"} or request["type"] != "execute":
                 raise invalid_response()
-            if not isinstance(reply["error"], dict) or not isinstance(
-                reply["error"].get("code"), str
-            ):
+            err_obj = reply["error"]
+            if not isinstance(err_obj, dict):
                 raise invalid_response()
-            error = sql_error(reply["error"]["code"])
+            code = _nullable_text(err_obj.get("code"))
+            message = _nullable_text(err_obj.get("message"))
+            if not code and not message:
+                raise invalid_response()
+            error = sql_error(code or "", message)
         elif reply.get("type") == "ok" and set(reply) == {"type", "response"}:
             response = reply["response"]
             if not isinstance(response, dict) or response.get("type") != request["type"]:

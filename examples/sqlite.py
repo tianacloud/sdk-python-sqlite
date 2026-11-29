@@ -79,11 +79,14 @@ if __name__ == "__main__":
     ).parse_args()
     try:
         asyncio.run(main())
-    except (ConnectError, Error) as error:
+    except ConnectError as error:
         print(
             f"{error.code}" + (": outcome unknown; do not replay" if error.outcome_unknown else ""),
             file=sys.stderr,
         )
+        raise SystemExit(1) from None
+    except Error as error:
+        print(error, file=sys.stderr)
         raise SystemExit(1) from None
     except ValueError as error:
         print(error, file=sys.stderr)

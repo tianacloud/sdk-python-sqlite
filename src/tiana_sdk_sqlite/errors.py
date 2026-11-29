@@ -1,15 +1,31 @@
-"""Bounded diagnostic errors; no SQL, parameters, batons or remote messages."""
+"""Diagnostic errors; raw Hrana protocol codes/messages are preserved, never client credentials or batons."""
 
 
 class Error(Exception):
     """An error is never permission to replay. Known SQL errors may have effects."""
 
-    def __init__(self, code: str, *, outcome_unknown: bool = False, request_id: str | None = None):
+    def __init__(
+        self,
+        code: str,
+        *,
+        message: str | None = None,
+        outcome_unknown: bool = False,
+        request_id: str | None = None,
+    ):
         self.code = code
+        self.message = message
         self.outcome_unknown = outcome_unknown
         self.request_id = request_id
+        if code and message:
+            detail = f"{code}: {message}"
+        elif code:
+            detail = code
+        elif message:
+            detail = message
+        else:
+            detail = "ERROR"
         super().__init__(
-            f"{code} (outcome_unknown={outcome_unknown})"
+            f"{detail} (outcome_unknown={outcome_unknown})"
             + (f" [request_id={request_id}]" if request_id else "")
         )
 
@@ -36,13 +52,10 @@ KNOWN_SQL_ERRORS = frozenset(
         "SQL_MANY_STATEMENTS",
     }
 )
-UNCERTAIN_SQL_ERRORS = frozenset({"RESULT_TOO_LARGE", "RESPONSE_TOO_LARGE", "SQLITE_IOERR"})
 
 
-def sql_error(code: str) -> Error:
-    if code in KNOWN_SQL_ERRORS:
-        return Error(code)
-    return Error(code if code in UNCERTAIN_SQL_ERRORS else "SQL_ERROR", outcome_unknown=True)
+def sql_error(code: str, message: str | None = None) -> Error:
+    return Error(code, message=message, outcome_unknown=code not in KNOWN_SQL_ERRORS)
 
 
 def invalid_response() -> Error:

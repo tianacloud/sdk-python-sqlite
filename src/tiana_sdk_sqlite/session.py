@@ -63,8 +63,8 @@ class Session:
     def is_usable(self) -> bool:
         return self._state in ("fresh", "ready") and not self._busy
 
-    def _error(self, code: str, unknown: bool = False) -> Error:
-        return Error(code, outcome_unknown=unknown, request_id=self.request_id)
+    def _error(self, code: str, unknown: bool = False, *, message: str | None = None) -> Error:
+        return Error(code, message=message, outcome_unknown=unknown, request_id=self.request_id)
 
     def _check(self):
         if self._busy:
@@ -91,7 +91,7 @@ class Session:
         try:
             stmt = statement(sql, parameters, rows)
         except Error as error:
-            raise self._error(error.code, error.outcome_unknown) from None
+            raise self._error(error.code, error.outcome_unknown, message=error.message) from None
         requests = [{"type": "execute", "stmt": stmt}, {"type": "get_autocommit"}]
         if closing:
             requests.append({"type": "close"})
@@ -160,7 +160,7 @@ class Session:
         try:
             body = dumps({"baton": self._baton, "requests": requests})
         except Error as error:
-            raise self._error(error.code, error.outcome_unknown) from None
+            raise self._error(error.code, error.outcome_unknown, message=error.message) from None
         self._busy, self._task = True, asyncio.current_task()
         self._state, self._autocommit = "unusable", None
         sent = False
@@ -191,7 +191,7 @@ class Session:
             raise self._error("TIMEOUT", sent) from None
         except Error as error:
             self.abort()
-            raise self._error(error.code, error.outcome_unknown) from None
+            raise self._error(error.code, error.outcome_unknown, message=error.message) from None
         except (ConnectError, OSError, h11.ProtocolError):
             self.abort()
             raise self._error("TRANSPORT_ERROR" if sent else "CONNECT_FAILED", sent) from None
@@ -208,7 +208,7 @@ class Session:
             finally:
                 self._busy, self._task = False, None
         if error is not None:
-            raise self._error(error.code, error.outcome_unknown)
+            raise self._error(error.code, error.outcome_unknown, message=error.message)
         return result
 
     async def _exchange(self, body: bytes):
@@ -268,18 +268,20 @@ class Session:
                         rejection = loads(collected)
                     except Error:
                         rejection = None
-                    code = rejection.get("code") if isinstance(rejection, dict) else None
+                    if isinstance(rejection, dict):
+                        raw_code = rejection.get("code")
+                        raw_message = rejection.get("message")
+                        code = raw_code if isinstance(raw_code, str) and raw_code else None
+                        message = (
+                            raw_message if isinstance(raw_message, str) and raw_message else None
+                        )
+                    else:
+                        code, message = None, None
                     if code == "BATON_INVALID":
-                        raise self._error("BATON_INVALID")
-                    if isinstance(code, str) and code in {
-                        "STREAM_EXPIRED",
-                        "STREAM_NOT_FOUND",
-                        "STREAM_LIMIT",
-                        "SERVICE_STOPPING",
-                        "REQUEST_TOO_LARGE",
-                    }:
-                        raise self._error(code, True)
-                    raise self._error("HTTP_REJECTED", True)
+                        raise self._error("BATON_INVALID", message=message)
+                    if code is not None:
+                        raise self._error(code, True, message=message)
+                    raise self._error("HTTP_REJECTED", True, message=message)
                 disconnect = (
                     self._http.their_state is h11.MUST_CLOSE
                     or self._http.our_state is h11.MUST_CLOSE

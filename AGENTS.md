@@ -32,8 +32,10 @@ Bound wire bodies to 8 MiB, headers to 32 KiB, batons to 4096 UTF-8 bytes; prese
 int64, finite floats, UTF-8 and strict unpadded base64. Snapshot/encode arguments
 before awaiting. HTTP via h11 has no redirects, retries, decompression or inner
 auth forwarding. Strict JSON rejects duplicate fields/nonfinite constants and
-requires matching result/row shapes. Only allowlisted codes and generated request
-IDs appear in errors; never include SQL, data, batons or remote error messages.
+requires matching result/row shapes. Preserve raw Hrana protocol error codes and
+messages directly on Error (via `code`, `message`, and `str(err)`) without allowlist
+filtering or message stripping; never include client-local credentials (tokens, TLS
+keys) or internal batons in errors.
 Default request timeout 30 s; close <=3 s plus bounded transport cleanup. Buffered
 results trade simple lifetime semantics for memory proportional to decoded rows
 (which is larger than wire size). No pool, DB-API/ORM adapter or streaming API.
@@ -89,7 +91,7 @@ Public demo instructions use example.test rather than internal deployment domain
 Use only a connection-local TEMP table and bound typed values, demonstrate commit,
 rollback and named queries, close Session then Client through context managers.
 No retries/replay, persistent table modifications or automatic credential refresh.
-Report bounded SDK codes, not credentials or remote messages. Cleanup on errors
+Report SDK errors (including protocol codes and messages), never client credentials. Cleanup on errors
 preserves the SDK's uncertain-outcome semantics; failed close/cancellation cannot
 promise rollback or immediate server cleanup. No API/wire/storage format change;
 resource limits stay those of Session. Remove example/docs together to roll back.
