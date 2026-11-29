@@ -355,7 +355,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(caught.exception.outcome_unknown)
             self.assertFalse(session.is_usable)
 
-        # SQL error + trailing get_autocommit error: primary SQL error preserved, session invalidated
+        # SQL error + trailing get_autocommit error: primary SQL error preserved, cause chained
         both_err = result()
         both_err["results"][0] = {
             "type": "error",
@@ -373,19 +373,55 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(caught.exception.message, "UNIQUE constraint failed: t.id")
             self.assertEqual(caught.exception.request_id, session.request_id)
             self.assertTrue(caught.exception.outcome_unknown)
+            self.assertIsInstance(caught.exception.__cause__, Error)
+            self.assertEqual(caught.exception.__cause__.code, "AUTOCOMMIT_ERR")
+            self.assertEqual(caught.exception.__cause__.message, "secondary failure")
+            self.assertEqual(caught.exception.__cause__.request_id, session.request_id)
+            self.assertTrue(caught.exception.__cause__.outcome_unknown)
+            self.assertIsNone(caught.exception.__cause__.__cause__)
             self.assertFalse(session.is_usable)
 
-        # SQL error + trailing close error: primary SQL error preserved, session invalidated
-        both_close_err = result(baton=None, closing=True)
-        both_close_err["results"][0] = {
+        # SQL ok + get_autocommit error + close error: get_autocommit top-level, close chained
+        autocommit_and_close_err = result(baton=None, closing=True)
+        autocommit_and_close_err["results"][1] = {
             "type": "error",
-            "error": {"code": "SQLITE_ERROR", "message": "no such table: missing"},
+            "error": {"code": "AUTOCOMMIT_ERR", "message": "autocommit failed"},
         }
-        both_close_err["results"][2] = {
+        autocommit_and_close_err["results"][2] = {
             "type": "error",
             "error": {"code": "CLOSE_ERR", "message": "close also failed"},
         }
-        async with Peer([both_close_err]) as peer:
+        async with Peer([autocommit_and_close_err]) as peer:
+            session = Session(peer.client)
+            with self.assertRaises(Error) as caught:
+                await session.execute_and_close("SELECT 1")
+            self.assertEqual(caught.exception.code, "AUTOCOMMIT_ERR")
+            self.assertEqual(caught.exception.message, "autocommit failed")
+            self.assertEqual(caught.exception.request_id, session.request_id)
+            self.assertTrue(caught.exception.outcome_unknown)
+            self.assertIsInstance(caught.exception.__cause__, Error)
+            self.assertEqual(caught.exception.__cause__.code, "CLOSE_ERR")
+            self.assertEqual(caught.exception.__cause__.message, "close also failed")
+            self.assertEqual(caught.exception.__cause__.request_id, session.request_id)
+            self.assertTrue(caught.exception.__cause__.outcome_unknown)
+            self.assertIsNone(caught.exception.__cause__.__cause__)
+            self.assertFalse(session.is_usable)
+
+        # All 3 steps fail: SQL -> get_autocommit -> close chained via __cause__
+        all_three_err = result(baton=None, closing=True)
+        all_three_err["results"][0] = {
+            "type": "error",
+            "error": {"code": "SQLITE_ERROR", "message": "no such table: missing"},
+        }
+        all_three_err["results"][1] = {
+            "type": "error",
+            "error": {"code": "AUTOCOMMIT_ERR", "message": "autocommit failed"},
+        }
+        all_three_err["results"][2] = {
+            "type": "error",
+            "error": {"code": "CLOSE_ERR", "message": "close also failed"},
+        }
+        async with Peer([all_three_err]) as peer:
             session = Session(peer.client)
             with self.assertRaises(Error) as caught:
                 await session.execute_and_close("SELECT * FROM missing")
@@ -393,6 +429,19 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(caught.exception.message, "no such table: missing")
             self.assertEqual(caught.exception.request_id, session.request_id)
             self.assertTrue(caught.exception.outcome_unknown)
+            second = caught.exception.__cause__
+            self.assertIsInstance(second, Error)
+            self.assertEqual(second.code, "AUTOCOMMIT_ERR")
+            self.assertEqual(second.message, "autocommit failed")
+            self.assertEqual(second.request_id, session.request_id)
+            self.assertTrue(second.outcome_unknown)
+            third = second.__cause__
+            self.assertIsInstance(third, Error)
+            self.assertEqual(third.code, "CLOSE_ERR")
+            self.assertEqual(third.message, "close also failed")
+            self.assertEqual(third.request_id, session.request_id)
+            self.assertTrue(third.outcome_unknown)
+            self.assertIsNone(third.__cause__)
             self.assertFalse(session.is_usable)
 
     async def test_client_credentials_and_baton_not_leaked_in_errors(self):

@@ -75,6 +75,12 @@ class Session:
     def _error(self, code: str, unknown: bool = False, *, message: str | None = None) -> Error:
         return Error(code, message=message, outcome_unknown=unknown, request_id=self.request_id)
 
+    def _wrap_error(self, error: Error) -> Error:
+        wrapped = self._error(error.code, error.outcome_unknown, message=error.message)
+        if isinstance(error.__cause__, Error):
+            wrapped.__cause__ = self._wrap_error(error.__cause__)
+        return wrapped
+
     def _check(self):
         if self._busy:
             raise self._error("SESSION_BUSY")
@@ -200,7 +206,8 @@ class Session:
             raise self._error("TIMEOUT", sent) from None
         except Error as error:
             self.abort()
-            raise self._error(error.code, error.outcome_unknown, message=error.message) from None
+            wrapped = self._wrap_error(error)
+            raise wrapped from wrapped.__cause__
         except (ConnectError, OSError, h11.ProtocolError):
             self.abort()
             raise self._error("TRANSPORT_ERROR" if sent else "CONNECT_FAILED", sent) from None
@@ -217,7 +224,8 @@ class Session:
             finally:
                 self._busy, self._task = False, None
         if error is not None:
-            raise self._error(error.code, error.outcome_unknown, message=error.message)
+            wrapped = self._wrap_error(error)
+            raise wrapped from wrapped.__cause__
         return result
 
     async def _exchange(self, body: bytes):

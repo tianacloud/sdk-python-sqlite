@@ -252,6 +252,7 @@ def decode_pipeline(data: bytearray, requests: list[dict], closing: bool):
         except UnicodeError:
             raise invalid_response() from None
     result, error, autocommit = None, None, None
+    tail = None
     for request, reply in zip(requests, results):
         if not isinstance(reply, dict):
             raise invalid_response()
@@ -260,11 +261,21 @@ def decode_pipeline(data: bytearray, requests: list[dict], closing: bool):
                 raise invalid_response()
             code, message = decode_error_object(reply["error"])
             if request["type"] == "execute":
-                error = sql_error(code, message)
-            elif error is None:
-                error = Error(code, message=message, outcome_unknown=True)
+                step_error = sql_error(code, message)
             else:
-                error = Error(error.code, message=error.message, outcome_unknown=True)
+                step_error = Error(code, message=message, outcome_unknown=True)
+            if error is None:
+                error = tail = step_error
+            else:
+                if not error.outcome_unknown:
+                    upgraded = Error(error.code, message=error.message, outcome_unknown=True)
+                    if error is tail:
+                        error = tail = upgraded
+                    else:
+                        upgraded.__cause__ = error.__cause__
+                        error = upgraded
+                tail.__cause__ = step_error
+                tail = step_error
         elif reply.get("type") == "ok" and set(reply) == {"type", "response"}:
             response = reply["response"]
             if not isinstance(response, dict) or response.get("type") != request["type"]:

@@ -91,7 +91,8 @@ Public demo instructions use example.test rather than internal deployment domain
 Use only a connection-local TEMP table and bound typed values, demonstrate commit,
 rollback and named queries, close Session then Client through context managers.
 No retries/replay, persistent table modifications or automatic credential refresh.
-Report SDK errors (including protocol codes and messages), never client credentials. Cleanup on errors
+Report SDK errors (including protocol codes and messages) without printing locally
+configured credentials. Cleanup on errors
 preserves the SDK's uncertain-outcome semantics; failed close/cancellation cannot
 promise rollback or immediate server cleanup. No API/wire/storage format change;
 resource limits stay those of Session. Remove example/docs together to roll back.
