@@ -111,10 +111,13 @@ sessions cannot send cleanup using a stale baton. Create a fresh Session only af
 resolving prior uncertain outcomes. A known SQL error may leave partial effects or
 an active transaction; a failed COMMIT may still require explicit ROLLBACK.
 
-`Error` exposes a bounded allowlisted `code`, `outcome_unknown` and the tunnel
-`request_id` when established. Errors omit SQL, parameters, tokens, batons and remote
-messages. Unknown outcome is not permission to retry. BATON_INVALID rejects the
-current request before execution but does not restore an earlier session.
+`Error` exposes the raw protocol `code` and optional `message` returned by Hrana
+(without allowlist filtering or message stripping), along with `outcome_unknown` and
+the tunnel `request_id` when established. `str(error)` includes both `code` and
+`message` when present. The client never attaches local credentials (such as tokens or
+TLS keys) or internal batons to errors. Unknown outcome is not permission to retry.
+BATON_INVALID rejects the current request before execution but does not restore an
+earlier session.
 
 Request/response wire bodies are limited to 8 MiB, response headers to 32 KiB,
 and batons to 4096 UTF-8 bytes. HTTP parsing uses h11, without redirects, automatic
@@ -142,7 +145,8 @@ ruff format --check .
 ```
 
 Local TLS/H2 peers cover values, state, cancellation, concurrent-call rejection,
-limits, malformed replies, redaction and no replay. The separate real-App test is
+limits, malformed replies, protocol error passthrough, credential protection and no
+replay. The separate real-App test is
 skipped unless explicitly configured with a disposable loopback App SQLite behind
 a TCP-to-Unix bridge:
 

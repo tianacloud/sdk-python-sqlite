@@ -8,7 +8,16 @@ from typing import Self
 import h11
 from tiana_sdk import Client, ConnectError, Tunnel
 
-from ._wire import MAX_BODY_BYTES, Parameters, Result, decode_pipeline, dumps, loads, statement
+from ._wire import (
+    MAX_BODY_BYTES,
+    Parameters,
+    Result,
+    decode_error_object,
+    decode_pipeline,
+    dumps,
+    loads,
+    statement,
+)
 from .errors import Error, invalid_response
 
 HRANA_HTTP_PROTOCOL = "hrana-http"
@@ -63,8 +72,14 @@ class Session:
     def is_usable(self) -> bool:
         return self._state in ("fresh", "ready") and not self._busy
 
-    def _error(self, code: str, unknown: bool = False) -> Error:
-        return Error(code, outcome_unknown=unknown, request_id=self.request_id)
+    def _error(self, code: str, unknown: bool = False, *, message: str | None = None) -> Error:
+        return Error(code, message=message, outcome_unknown=unknown, request_id=self.request_id)
+
+    def _wrap_error(self, error: Error) -> Error:
+        wrapped = self._error(error.code, error.outcome_unknown, message=error.message)
+        if isinstance(error.__cause__, Error):
+            wrapped.__cause__ = self._wrap_error(error.__cause__)
+        return wrapped
 
     def _check(self):
         if self._busy:
@@ -91,7 +106,7 @@ class Session:
         try:
             stmt = statement(sql, parameters, rows)
         except Error as error:
-            raise self._error(error.code, error.outcome_unknown) from None
+            raise self._error(error.code, error.outcome_unknown, message=error.message) from None
         requests = [{"type": "execute", "stmt": stmt}, {"type": "get_autocommit"}]
         if closing:
             requests.append({"type": "close"})
@@ -160,7 +175,7 @@ class Session:
         try:
             body = dumps({"baton": self._baton, "requests": requests})
         except Error as error:
-            raise self._error(error.code, error.outcome_unknown) from None
+            raise self._error(error.code, error.outcome_unknown, message=error.message) from None
         self._busy, self._task = True, asyncio.current_task()
         self._state, self._autocommit = "unusable", None
         sent = False
@@ -191,7 +206,8 @@ class Session:
             raise self._error("TIMEOUT", sent) from None
         except Error as error:
             self.abort()
-            raise self._error(error.code, error.outcome_unknown) from None
+            wrapped = self._wrap_error(error)
+            raise wrapped from wrapped.__cause__
         except (ConnectError, OSError, h11.ProtocolError):
             self.abort()
             raise self._error("TRANSPORT_ERROR" if sent else "CONNECT_FAILED", sent) from None
@@ -208,7 +224,8 @@ class Session:
             finally:
                 self._busy, self._task = False, None
         if error is not None:
-            raise self._error(error.code, error.outcome_unknown)
+            wrapped = self._wrap_error(error)
+            raise wrapped from wrapped.__cause__
         return result
 
     async def _exchange(self, body: bytes):
@@ -265,21 +282,10 @@ class Session:
                     raise invalid_response()
                 if response.status_code != 200:
                     try:
-                        rejection = loads(collected)
+                        code, message = decode_error_object(loads(collected))
                     except Error:
-                        rejection = None
-                    code = rejection.get("code") if isinstance(rejection, dict) else None
-                    if code == "BATON_INVALID":
-                        raise self._error("BATON_INVALID")
-                    if isinstance(code, str) and code in {
-                        "STREAM_EXPIRED",
-                        "STREAM_NOT_FOUND",
-                        "STREAM_LIMIT",
-                        "SERVICE_STOPPING",
-                        "REQUEST_TOO_LARGE",
-                    }:
-                        raise self._error(code, True)
-                    raise self._error("HTTP_REJECTED", True)
+                        raise self._error("HTTP_REJECTED", True) from None
+                    raise self._error(code, code != "BATON_INVALID", message=message)
                 disconnect = (
                     self._http.their_state is h11.MUST_CLOSE
                     or self._http.our_state is h11.MUST_CLOSE

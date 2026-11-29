@@ -223,6 +223,16 @@ def decode_result(result) -> Result:
     )
 
 
+def decode_error_object(value) -> tuple[str, str | None]:
+    if not isinstance(value, dict):
+        raise invalid_response()
+    code = _nullable_text(value.get("code"))
+    message = _nullable_text(value.get("message"))
+    if not code and not message:
+        raise invalid_response()
+    return code or "", message
+
+
 def decode_pipeline(data: bytearray, requests: list[dict], closing: bool):
     envelope = loads(data)
     if not isinstance(envelope, dict) or envelope.get("base_url") is not None:
@@ -242,17 +252,30 @@ def decode_pipeline(data: bytearray, requests: list[dict], closing: bool):
         except UnicodeError:
             raise invalid_response() from None
     result, error, autocommit = None, None, None
+    tail = None
     for request, reply in zip(requests, results):
         if not isinstance(reply, dict):
             raise invalid_response()
         if reply.get("type") == "error":
-            if set(reply) != {"type", "error"} or request["type"] != "execute":
+            if set(reply) != {"type", "error"}:
                 raise invalid_response()
-            if not isinstance(reply["error"], dict) or not isinstance(
-                reply["error"].get("code"), str
-            ):
-                raise invalid_response()
-            error = sql_error(reply["error"]["code"])
+            code, message = decode_error_object(reply["error"])
+            if request["type"] == "execute":
+                step_error = sql_error(code, message)
+            else:
+                step_error = Error(code, message=message, outcome_unknown=True)
+            if error is None:
+                error = tail = step_error
+            else:
+                if not error.outcome_unknown:
+                    upgraded = Error(error.code, message=error.message, outcome_unknown=True)
+                    if error is tail:
+                        error = tail = upgraded
+                    else:
+                        upgraded.__cause__ = error.__cause__
+                        error = upgraded
+                tail.__cause__ = step_error
+                tail = step_error
         elif reply.get("type") == "ok" and set(reply) == {"type", "response"}:
             response = reply["response"]
             if not isinstance(response, dict) or response.get("type") != request["type"]:

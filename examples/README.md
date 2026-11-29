@@ -40,4 +40,5 @@ Async context managers close the Session before the Client, including on errors.
 Errors exit nonzero; no operation is retried or replayed. If the connection fails,
 explicit close may be impossible and server cleanup may wait for its session TTL.
 Connection failure or cancellation does not prove rollback. The example reports
-bounded SDK error codes rather than credentials or remote error messages.
+SDK errors (including protocol codes and messages) and does not print locally
+configured credentials.
