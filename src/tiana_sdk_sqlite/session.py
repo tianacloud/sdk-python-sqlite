@@ -8,7 +8,16 @@ from typing import Self
 import h11
 from tiana_sdk import Client, ConnectError, Tunnel
 
-from ._wire import MAX_BODY_BYTES, Parameters, Result, decode_pipeline, dumps, loads, statement
+from ._wire import (
+    MAX_BODY_BYTES,
+    Parameters,
+    Result,
+    decode_error_object,
+    decode_pipeline,
+    dumps,
+    loads,
+    statement,
+)
 from .errors import Error, invalid_response
 
 HRANA_HTTP_PROTOCOL = "hrana-http"
@@ -265,23 +274,10 @@ class Session:
                     raise invalid_response()
                 if response.status_code != 200:
                     try:
-                        rejection = loads(collected)
+                        code, message = decode_error_object(loads(collected))
                     except Error:
-                        rejection = None
-                    if isinstance(rejection, dict):
-                        raw_code = rejection.get("code")
-                        raw_message = rejection.get("message")
-                        code = raw_code if isinstance(raw_code, str) and raw_code else None
-                        message = (
-                            raw_message if isinstance(raw_message, str) and raw_message else None
-                        )
-                    else:
-                        code, message = None, None
-                    if code == "BATON_INVALID":
-                        raise self._error("BATON_INVALID", message=message)
-                    if code is not None:
-                        raise self._error(code, True, message=message)
-                    raise self._error("HTTP_REJECTED", True, message=message)
+                        raise self._error("HTTP_REJECTED", True) from None
+                    raise self._error(code, code != "BATON_INVALID", message=message)
                 disconnect = (
                     self._http.their_state is h11.MUST_CLOSE
                     or self._http.our_state is h11.MUST_CLOSE

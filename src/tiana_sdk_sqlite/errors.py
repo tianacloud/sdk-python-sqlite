@@ -1,4 +1,4 @@
-"""Diagnostic errors; raw Hrana protocol codes/messages are preserved, never client credentials or batons."""
+"""Diagnostic errors; preserve raw Hrana codes/messages without attaching local secrets."""
 
 
 class Error(Exception):

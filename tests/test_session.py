@@ -278,7 +278,17 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(caught.exception.outcome_unknown)
                 self.assertFalse(session.is_usable)
 
-        for bad_err in [{}, {"code": "", "message": ""}, {"code": None, "message": None}]:
+        for bad_err in [
+            {},
+            {"code": "", "message": ""},
+            {"code": None, "message": None},
+            {"code": 123, "message": "oops"},
+            {"code": "SQLITE_ERROR", "message": 17},
+            {"code": "SQLITE_ERROR", "message": ["bad"]},
+            {"code": True, "message": "oops"},
+            {"code": "SQLITE_ERROR", "message": "\ud800"},
+            {"code": "\ud800", "message": "oops"},
+        ]:
             empty_err = result()
             empty_err["results"][0] = {"type": "error", "error": bad_err}
             async with Peer([empty_err]) as peer:
@@ -288,6 +298,102 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(caught.exception.code, "INVALID_RESPONSE")
                 self.assertTrue(caught.exception.outcome_unknown)
                 self.assertFalse(session.is_usable)
+
+    async def test_non_execute_pipeline_step_errors_preserve_raw_error(self):
+        # SQL ok + get_autocommit error
+        autocommit_err = result()
+        autocommit_err["results"][1] = {
+            "type": "error",
+            "error": {"code": "AUTOCOMMIT_ERR", "message": "autocommit failed"},
+        }
+        async with Peer([autocommit_err]) as peer:
+            session = Session(peer.client)
+            with self.assertRaises(Error) as caught:
+                await session.execute("SELECT 1")
+            self.assertEqual(caught.exception.code, "AUTOCOMMIT_ERR")
+            self.assertEqual(caught.exception.message, "autocommit failed")
+            self.assertEqual(caught.exception.request_id, session.request_id)
+            self.assertIn("AUTOCOMMIT_ERR", str(caught.exception))
+            self.assertIn("autocommit failed", str(caught.exception))
+            self.assertTrue(caught.exception.outcome_unknown)
+            self.assertFalse(session.is_usable)
+
+        # SQL ok + close error (execute_and_close)
+        close_err = result(baton=None, closing=True)
+        close_err["results"][2] = {
+            "type": "error",
+            "error": {"code": "CLOSE_ERR", "message": "close failed"},
+        }
+        async with Peer([close_err]) as peer:
+            session = Session(peer.client)
+            with self.assertRaises(Error) as caught:
+                await session.execute_and_close("SELECT 1")
+            self.assertEqual(caught.exception.code, "CLOSE_ERR")
+            self.assertEqual(caught.exception.message, "close failed")
+            self.assertEqual(caught.exception.request_id, session.request_id)
+            self.assertTrue(caught.exception.outcome_unknown)
+            self.assertFalse(session.is_usable)
+
+        # Standalone aclose() receiving type:error
+        aclose_err = {
+            "baton": None,
+            "results": [
+                {
+                    "type": "error",
+                    "error": {"code": "STREAM_CLOSE_ERR", "message": "stream close rejected"},
+                }
+            ],
+        }
+        async with Peer([result(), aclose_err]) as peer:
+            session = Session(peer.client)
+            await session.execute("SELECT 1")
+            with self.assertRaises(Error) as caught:
+                await session.aclose()
+            self.assertEqual(caught.exception.code, "STREAM_CLOSE_ERR")
+            self.assertEqual(caught.exception.message, "stream close rejected")
+            self.assertEqual(caught.exception.request_id, session.request_id)
+            self.assertTrue(caught.exception.outcome_unknown)
+            self.assertFalse(session.is_usable)
+
+        # SQL error + trailing get_autocommit error: primary SQL error preserved, session invalidated
+        both_err = result()
+        both_err["results"][0] = {
+            "type": "error",
+            "error": {"code": "SQLITE_CONSTRAINT", "message": "UNIQUE constraint failed: t.id"},
+        }
+        both_err["results"][1] = {
+            "type": "error",
+            "error": {"code": "AUTOCOMMIT_ERR", "message": "secondary failure"},
+        }
+        async with Peer([both_err]) as peer:
+            session = Session(peer.client)
+            with self.assertRaises(Error) as caught:
+                await session.execute("INSERT INTO t VALUES (1)")
+            self.assertEqual(caught.exception.code, "SQLITE_CONSTRAINT")
+            self.assertEqual(caught.exception.message, "UNIQUE constraint failed: t.id")
+            self.assertEqual(caught.exception.request_id, session.request_id)
+            self.assertTrue(caught.exception.outcome_unknown)
+            self.assertFalse(session.is_usable)
+
+        # SQL error + trailing close error: primary SQL error preserved, session invalidated
+        both_close_err = result(baton=None, closing=True)
+        both_close_err["results"][0] = {
+            "type": "error",
+            "error": {"code": "SQLITE_ERROR", "message": "no such table: missing"},
+        }
+        both_close_err["results"][2] = {
+            "type": "error",
+            "error": {"code": "CLOSE_ERR", "message": "close also failed"},
+        }
+        async with Peer([both_close_err]) as peer:
+            session = Session(peer.client)
+            with self.assertRaises(Error) as caught:
+                await session.execute_and_close("SELECT * FROM missing")
+            self.assertEqual(caught.exception.code, "SQLITE_ERROR")
+            self.assertEqual(caught.exception.message, "no such table: missing")
+            self.assertEqual(caught.exception.request_id, session.request_id)
+            self.assertTrue(caught.exception.outcome_unknown)
+            self.assertFalse(session.is_usable)
 
     async def test_client_credentials_and_baton_not_leaked_in_errors(self):
         async with Peer([result(baton="baton-secret-value"), "reset"]) as peer:
@@ -326,6 +432,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
                 "stale baton",
                 False,
             ),
+            (b'{"code":"BATON_INVALID","message":""}', b"", 400, "BATON_INVALID", "", False),
             (b'{"code":"STREAM_EXPIRED"}', b"", 503, "STREAM_EXPIRED", None, True),
             (
                 b'{"code":"CUSTOM_HTTP_ERR","message":"backend overloaded"}',
@@ -335,14 +442,24 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
                 "backend overloaded",
                 True,
             ),
+            (b'{"code":"CUSTOM","message":""}', b"", 500, "CUSTOM", "", True),
+            (b'{"code":"","message":"detail"}', b"", 400, "", "detail", True),
+            (b'{"message":"plain http rejection"}', b"", 400, "", "plain http rejection", True),
+            (b'{"code":"BATON_INVALID","message":17}', b"", 400, "HTTP_REJECTED", None, True),
             (
-                b'{"message":"plain http rejection"}',
+                b'{"code":"BATON_INVALID","message":"\\ud800"}',
                 b"",
                 400,
                 "HTTP_REJECTED",
-                "plain http rejection",
+                None,
                 True,
             ),
+            (b'{"code":123,"message":"oops"}', b"", 400, "HTTP_REJECTED", None, True),
+            (b'{"code":"CUSTOM","message":["bad"]}', b"", 500, "HTTP_REJECTED", None, True),
+            (b'{"code":true}', b"", 500, "HTTP_REJECTED", None, True),
+            (b'{"code":"\\ud800","message":"oops"}', b"", 500, "HTTP_REJECTED", None, True),
+            (b"{}", b"", 500, "HTTP_REJECTED", None, True),
+            (b'{"code":"","message":""}', b"", 500, "HTTP_REJECTED", None, True),
             (b"", b"Location: https://example.com/\r\n", 302, "HTTP_REJECTED", None, True),
             (b"", b"Content-Encoding: gzip\r\n", 200, "INVALID_RESPONSE", None, True),
             (b"x" * (MAX_BODY_BYTES + 1), b"", 200, "RESPONSE_TOO_LARGE", None, True),
@@ -354,7 +471,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
                     await session.execute("select 1")
                 self.assertEqual(caught.exception.code, code)
                 self.assertEqual(caught.exception.message, message)
-                if message is not None:
+                if message:
                     self.assertIn(message, str(caught.exception))
                 self.assertEqual(caught.exception.outcome_unknown, unknown)
                 self.assertFalse(session.is_usable)

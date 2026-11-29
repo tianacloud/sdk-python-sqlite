@@ -223,6 +223,16 @@ def decode_result(result) -> Result:
     )
 
 
+def decode_error_object(value) -> tuple[str, str | None]:
+    if not isinstance(value, dict):
+        raise invalid_response()
+    code = _nullable_text(value.get("code"))
+    message = _nullable_text(value.get("message"))
+    if not code and not message:
+        raise invalid_response()
+    return code or "", message
+
+
 def decode_pipeline(data: bytearray, requests: list[dict], closing: bool):
     envelope = loads(data)
     if not isinstance(envelope, dict) or envelope.get("base_url") is not None:
@@ -246,16 +256,15 @@ def decode_pipeline(data: bytearray, requests: list[dict], closing: bool):
         if not isinstance(reply, dict):
             raise invalid_response()
         if reply.get("type") == "error":
-            if set(reply) != {"type", "error"} or request["type"] != "execute":
+            if set(reply) != {"type", "error"}:
                 raise invalid_response()
-            err_obj = reply["error"]
-            if not isinstance(err_obj, dict):
-                raise invalid_response()
-            code = _nullable_text(err_obj.get("code"))
-            message = _nullable_text(err_obj.get("message"))
-            if not code and not message:
-                raise invalid_response()
-            error = sql_error(code or "", message)
+            code, message = decode_error_object(reply["error"])
+            if request["type"] == "execute":
+                error = sql_error(code, message)
+            elif error is None:
+                error = Error(code, message=message, outcome_unknown=True)
+            else:
+                error = Error(error.code, message=error.message, outcome_unknown=True)
         elif reply.get("type") == "ok" and set(reply) == {"type", "response"}:
             response = reply["response"]
             if not isinstance(response, dict) or response.get("type") != request["type"]:

@@ -34,8 +34,8 @@ before awaiting. HTTP via h11 has no redirects, retries, decompression or inner
 auth forwarding. Strict JSON rejects duplicate fields/nonfinite constants and
 requires matching result/row shapes. Preserve raw Hrana protocol error codes and
 messages directly on Error (via `code`, `message`, and `str(err)`) without allowlist
-filtering or message stripping; never include client-local credentials (tokens, TLS
-keys) or internal batons in errors.
+filtering or message stripping; the client must never attach local credentials
+(tokens, TLS keys) or internal batons to errors.
 Default request timeout 30 s; close <=3 s plus bounded transport cleanup. Buffered
 results trade simple lifetime semantics for memory proportional to decoded rows
 (which is larger than wire size). No pool, DB-API/ORM adapter or streaming API.

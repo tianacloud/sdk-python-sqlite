@@ -114,8 +114,8 @@ an active transaction; a failed COMMIT may still require explicit ROLLBACK.
 `Error` exposes the raw protocol `code` and optional `message` returned by Hrana
 (without allowlist filtering or message stripping), along with `outcome_unknown` and
 the tunnel `request_id` when established. `str(error)` includes both `code` and
-`message` when present. Client-local credentials such as tokens, TLS keys and internal
-batons are never included in errors. Unknown outcome is not permission to retry.
+`message` when present. The client never attaches local credentials (such as tokens or
+TLS keys) or internal batons to errors. Unknown outcome is not permission to retry.
 BATON_INVALID rejects the current request before execution but does not restore an
 earlier session.
 
